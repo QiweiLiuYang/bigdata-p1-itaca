@@ -222,10 +222,21 @@ Con índice la consulta mira 666 documentos y sin índice los 106814.
 
 ### Bloque 3 - Data Lake
 
-- Objetivo: [ ]
-- Pasos realizados: [ ]
-- Problemas encontrados y solución: [ ]
-- Resultado: [ ]
+- Objetivo: Crear un contenedor docker con Minio (Silo) para crear bucket donde estará nuestro datalake.
+- Pasos realizados:
+    1. Añadir al `docker-compose.yml` el contenedor de silo
+    2. Levantar el docker compose
+    3. Entrar a la consola del contenedor con `docker exec -it bigdata-minio sh`
+    4. Configurar el cliente mc con `mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"`
+    5. Crear un bucket con `mc mb local/datalake`
+    6. Instalar paquetes de python para conectar con python a Minio
+    7. Crear el script `verificar_conexion.py` para comprobar que tenemos acceso por código
+- Problemas encontrados y solución: En el comando `mc alias set local http://localhost:9000 admin ${MINIO_PASSWORD}` original de la práctica no detecta la variable porque no existen dentro del contenedor, existen otras que son `"$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"`.
+- Resultado:
+  Data Lake desplegado, bucket datalake creado
+  Resultado del script `verificar_conexion.py`: ![Resultado del script](docs/imagenes_bloque3/veificar_conexion.png)
+  Consola de mc: ![Consola mc](docs/imagenes_bloque3/consola_mc.png)
+  Web de minio: ![Web minio](docs/imagenes_bloque3/web_minio.png)
 
 ### Bloque 4 - Procesamiento con Spark
 
