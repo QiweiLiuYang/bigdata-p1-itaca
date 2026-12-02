@@ -13,6 +13,7 @@ Tecnologías usadas:
 - Spark
 - Airflow
 - Power BI 
+- MinIO
 
 ```mermaid
 graph LR
@@ -61,6 +62,7 @@ Estas son las carpetas del repositorio:
 | data/processed | Vacía de momento |
 | data/raw | Resultados en .json de la ingesta |
 | ingesta | Scripts para ingestar |
+| datalake | Scripts del datalake |
 
 ## Entorno
 
