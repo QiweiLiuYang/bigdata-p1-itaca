@@ -17,12 +17,13 @@ Tecnologías usadas:
 
 ```mermaid
 graph LR
-    A[Fuente de datos] --> B[Modelado]
-    B --> C[Data Lake]
-    C --> D[ETL con Spark]
-    D --> E[Automatización del pipeline]
-    E --> F[Dashboard]
-    F --> G[Modelo predictivo]
+    A[XML ITACA] --> B[Ingesta JSON]
+    B --> C[MongoDB]
+    B --> D[MinIO -> raw / trusted]
+    D --> E[ETL con Spark]
+    E --> F[Airflow]
+    F --> G[Power BI]
+    G --> H[Modelo predictivo]
 ```
 
 ## Fuentes de datos
@@ -139,6 +140,25 @@ Para comprobar los datos:
 - Mongo Express en http://localhost:8081
 - mongosh con `docker exec -it bigdata-mongo mongosh -u admin -p admin --authenticationDatabase admin itaca`
 
+## Como subir los datos al Data Lake
+
+Con los contenedores levantados (`docker compose up -d`), creamos el bucket la primera vez:
+
+```bash
+docker exec -it bigdata-minio sh -c 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" && mc mb local/datalake'
+```
+
+Y ejecutamos desde la raíz del proyecto en este orden:
+
+```bash
+python datalake/subir_raw.py        # sube los 4 JSON de data/raw a raw/itaca particionados por anyo
+python datalake/generar_trusted.py  # convierte la última versión de raw/itaca a Parquet en trusted/itaca
+```
+
+Si un fichero ya existe en `raw` no se sobrescribe. Para comprobar el resultado:
+- Consola web de MinIO (Silo) en `http://localhost:9001`
+- Árbol del bucket con `docker exec -it bigdata-minio mc tree local/datalake`
+
 ## Bitácora de prácticas
 
 > Cumplimentar al finalizar la práctica
@@ -224,21 +244,49 @@ Con índice la consulta mira 666 documentos y sin índice los 106814.
 
 ### Bloque 3 - Data Lake
 
-- Objetivo: Crear un contenedor docker con Minio (Silo) para crear bucket donde estará nuestro datalake.
+- Objetivo: Desplegar **MinIO (Silo)** en Docker y organizar los datos de ITACA en las zonas **raw** (JSON) y **trusted** (Parquet) particionados por `anyo`.
 - Pasos realizados:
-    1. Añadir al `docker-compose.yml` el contenedor de silo
-    2. Levantar el docker compose
-    3. Entrar a la consola del contenedor con `docker exec -it bigdata-minio sh`
-    4. Configurar el cliente mc con `mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"`
-    5. Crear un bucket con `mc mb local/datalake`
-    6. Instalar paquetes de python para conectar con python a Minio
-    7. Crear el script `verificar_conexion.py` para comprobar que tenemos acceso por código
-- Problemas encontrados y solución: En el comando `mc alias set local http://localhost:9000 admin ${MINIO_PASSWORD}` original de la práctica no detecta la variable porque no existen dentro del contenedor, existen otras que son `"$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"`.
-- Resultado:
-  Data Lake desplegado, bucket datalake creado
+    1. Añadir el servicio `MinIO (pgsty/silo:latest)` al `docker-compose.yml` y levantar el contenedor
+    2. Configurar el alias de `mc` y crear el bucket `datalake`
+    3. Instalar `boto3`, `python-dotenv` y `pyarrow` y probar la conexión con `verificar_conexion.py`
+    4. Crear `subir_raw.py` para repartir los 4 JSON de `data/raw` por `anyo` y subirlos a `raw/itaca` sin sobrescribir si ya existen
+    5. Crear `generar_trusted.py` para leer el último JSON de cada partición en `raw/itaca`, pasarlo a Parquet sin limpiar todavía y subirlo a `trusted/itaca`
+    6. Comprobar el árbol del bucket y los tamaños con `mc tree` y `mc du`
+- Problemas encontrados y solución: en [Incidendias resueltas](#incidencias-resueltas)
+- Resultado: Bucket `datalake` con 20 objetos en `raw/itaca` y 20 en `trusted/itaca` (4 tablas x 5 años), pasando de **27,8MB** a **0,6MB** (**97,7%** menos).
+  Conexión y despliegue de MinIO:
   Resultado del script `verificar_conexion.py`: ![Resultado del script](docs/imagenes_bloque3/veificar_conexion.png)
   Consola de mc: ![Consola mc](docs/imagenes_bloque3/consola_mc.png)
   Web de minio: ![Web minio](docs/imagenes_bloque3/web_minio.png)
+
+#### Árbol de zonas y particiones
+
+1. Estructura completa en MinIO (`mc tree local/datalake`)
+![Árbol final](docs/imagenes_bloque3/arbol_final.png)
+2. Segunda ejecución de `subir_raw.py`, comprobando que `raw` no se sobrescribe
+![Segunda ejecución subir_raw](docs/imagenes_bloque3/ejecutar_segunda_vez_subir_raw.png)
+
+#### Particionado (`anyo` vs `fecha`)
+
+- Se particiona por **`anyo`** (`anyo=2021` a `anyo=2025`) porque los análisis de ITACA filtran por curso académico. Se descarta **`fecha`** (usada en el Proyecto 4 por ser capturas diarias) para evitar ficheros pequeños y particiones desiguales.
+- La fecha de ingesta va en el nombre del JSON en `raw` (`<tabla>_2026-10-29.json`) para que una ingesta nueva no pise la anterior.
+
+#### Comparativa raw (JSON) vs trusted (Parquet)
+
+Solo se convierte el formato, la limpieza queda para Spark en el Bloque 4.
+
+| Tabla | Registros | raw (JSON) | trusted (Parquet) | Reducción |
+| --- | --- | --- | --- | --- |
+| alumnos | 7193 | 3026 KB | 168 KB | 94,4% |
+| calificaciones | 106814 | 24989 KB | 390 KB | 98,4% |
+| contenidos | 1688 | 346 KB | 62 KB | 82,1% |
+| cursos | 413 | 85 KB | 36 KB | 58,0% |
+| **Total** | **116108** | **27,8 MB** | **0,6 MB** | **97,7%** |
+
+- **calificaciones** es la que más reduce (98,4%) porque tiene muchas filas y valores muy repetidos (`anyo`, `evaluacion`, `curso`, `tipo_nota`).
+- **cursos**Pe es la que menos reduce (58,0%) porque tiene pocas filas y textos distintos en cada una
+
+![Ejecución generar_trusted](docs/imagenes_bloque3/ejecutar_generar_trusted.png)
 
 ### Bloque 4 - Procesamiento con Spark
 
@@ -307,6 +355,7 @@ Las 2–3 decisiones de diseño más importantes, con la alternativa descartada.
 | --- | --- | --- |
 | Obtener y añadir anyo desde el nodo raíz **centro** y su atributo **curso** en el XML | No incluirlo | Si no se incluye, los 5 años se mezclarían dentro del mismo fichero |
 | Índice `alumnos(nia, anyo)` no único | Índice único, como propone la práctica | Hay alumnos repetidos el mismo año por bajas y nuevas matrículas, así que no se puede crear |
+| Particionar `raw` y `trusted` por `anyo` | Particionar por `fecha` o no particionar | Las consultas de ITACA filtran por curso escolar, evita ficheros pequeños y permite a Spark leer solo los años necesarios |
 
 ### Incidencias resueltas
 
@@ -315,6 +364,7 @@ Las 2–3 decisiones de diseño más importantes, con la alternativa descartada.
 | Los módulos no recibían los datos del curso | La condición `grado == ensenanza` nunca se cumple | Unir solo por `curso_codigo` |
 | `DuplicateKeyError` al crear el índice único de `alumnos` | Alumnos repetidos el mismo año | Índice no único |
 | La nota media salía `null` | `nota` se guardaba como texto | Pasar a `float` y dejar en `null` las notas en blanco, porque `float(" ")` falla |
+| `mc alias set` fallaba con `${MINIO_PASSWORD}` | Esa variable no existe dentro del contenedor de Silo | Usar las variables reales del contenedor: `"$MINIO_ROOT_USER"` y `"$MINIO_ROOT_PASSWORD"` |
 
 ## Resultado final
 
