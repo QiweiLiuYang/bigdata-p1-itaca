@@ -3,3 +3,4 @@ pymongo==4.20.0
 boto3==1.44.17
 python-dotenv==1.2.4
 pyarrow==26.0.1
+pyiceberg[sql-sqlite,pyarrow,s3fs]==0.12.0
