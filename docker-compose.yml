@@ -44,7 +44,7 @@ services:
   
   nifi:
     image: apache/nifi:2.10.0
-    container_name: bigdata-nifi
+    container_name: bigdata-nifi-p1
     ports:
       - "8443:8443"
     environment:
