@@ -5,3 +5,6 @@ data/
 # Entorno y versiones
 .python-version
 .venv
+
+# Base de datos
+catalogo.db

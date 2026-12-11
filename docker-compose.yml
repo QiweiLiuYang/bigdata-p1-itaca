@@ -41,10 +41,26 @@ services:
       - minio-data:/data
     networks:
       - bigdata-net
+  
+  nifi:
+    image: apache/nifi:2.10.0
+    container_name: bigdata-nifi-p1
+    ports:
+      - "8443:8443"
+    environment:
+      - SINGLE_USER_CREDENTIALS_USERNAME=admin
+      - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD}
+    volumes:
+      - nifi-conf:/opt/nifi/nifi-current/conf
+      - nifi-lookup:/opt/nifi/lookup
+    networks:
+      - bigdata-net
 
 volumes:
   mongo-data:
   minio-data:
+  nifi-conf:
+  nifi-lookup:
 
 networks:
   bigdata-net:
