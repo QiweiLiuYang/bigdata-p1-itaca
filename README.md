@@ -64,6 +64,7 @@ Estas son las carpetas del repositorio:
 | data/raw | Resultados en .json de la ingesta |
 | ingesta | Scripts para ingestar |
 | datalake | Scripts del datalake |
+| nifi | Exportación del Process Group de NiFi |
 
 ## Entorno
 
@@ -290,10 +291,73 @@ Solo se convierte el formato, la limpieza queda para Spark en el Bloque 4.
 
 ### Bloque 4 - Procesamiento con Spark
 
-- Objetivo: [ ]
-- Pasos realizados: [ ]
-- Problemas encontrados y solución: [ ]
-- Resultado: [ ]
+- Objetivo: Hacer el ETL del Proyecto 1 con **NiFi** (práctica 14, variante A en JSON), de la zona raw de MinIO a refined y MongoDB
+- Pasos realizados:
+    1. Añadir **NiFi** al docker-compose.yml
+    2. Crear el Process Group **ETL-ITACA-P1** con los parámetros en **itaca** y los Controller Services
+    3. Crear el grupo **1 · Cursos aplanados** que deja el CSV para el lookup
+    4. Crear el grupo **2 · Módulos con curso** que añade el curso a cada módulo con **LookupRecord**
+    5. Crear el grupo **3 · Alumnos** que deja una fila por alumno y año
+    6. Crear el grupo **4 · Calificaciones** que limpia las notas
+    7. Programar los ListS3 con CRON (cursos a las 2:55 y el resto a las 3:00, en UTC)
+    8. Exportar el flujo a [nifi/ETL-ITACA-P1.json](nifi/ETL-ITACA-P1.json)
+- Problemas encontrados y solución: en [Incidencias resueltas](#incidencias-resueltas)
+- Resultado: 513 módulos, 1470 alumnos y 24124 calificaciones en refined y MongoDB. Se puede repetir sin duplicar datos porque MongoDB hace upsert por `id_modulo`, `id_alumno` e `id_calificacion`, y en refined el fichero se sobrescribe. Los `failure` van a un **LogAttribute** para no perder errores.
+  ![Colecciones en MongoDB](docs/imagenes_bloque4/colecciones_mongo.png)
+
+#### Process Groups
+
+1. Cursos aplanados
+![Grupo 1](docs/imagenes_bloque4/grupo1_cursos.png)
+2. Módulos con curso, y un módulo antes y después del LookupRecord
+![Grupo 2](docs/imagenes_bloque4/grupo2_modulos.png)
+![Provenance antes](docs/imagenes_bloque4/provenance_antes.png)
+![Provenance después](docs/imagenes_bloque4/provenance_despues.png)
+3. Alumnos
+![Grupo 3](docs/imagenes_bloque4/grupo3_alumnos.png)
+4. Calificaciones
+![Grupo 4](docs/imagenes_bloque4/grupo4_calificaciones.png)
+
+#### Aplanado de cursos
+
+Hace lo mismo que **aplanar_cursos.py** del Bloque 2. Los 3 `$lookup` por `padre` pasan a 3 `JOIN` y el `$match` a un `WHERE`. En NiFi también se une por `anyo` y se saca la `clave` para el lookup.
+
+#### Limpieza de calificaciones
+
+| Regla | Filas que quita |
+| --- | --- |
+| Solo evaluaciones 01, 02, FI y EX | 225 |
+| Nota entre 0 y 10 | 0 |
+| Quitar los 0 de EX, porque casi todos son no presentados | 1349 |
+| Una nota por alumno, curso, módulo y evaluación, la más alta | 246 |
+
+De 25944 calificaciones quedan 24124.
+
+#### Alumnos
+
+- Me quedo con una fila por alumno y año. Gana la matrícula vigente sobre la baja y después la más reciente. Quita 61 filas (de 1531 a 1470)
+- Quito nacionalidad, provincia, municipio, ensenanza, linea, modalidad, tipo_matricula y fecha_ingreso_centro porque el dashboard no las usa (minimización del RGPD)
+
+#### Modelo dimensional
+
+```mermaid
+erDiagram
+    alumnos_limpios ||--o{ calificaciones_limpias : "anyo + nia"
+    modulos_con_curso ||--o{ calificaciones_limpias : "anyo + curso + contenido"
+```
+
+- **calificaciones_limpias** son los hechos y **alumnos_limpios** y **modulos_con_curso** las dimensiones
+- Las calificaciones no se enriquecen porque los datos del curso y del alumno ya están en las dimensiones
+- Las claves de las dimensiones son únicas y no hay calificaciones huérfanas
+
+#### Comparativa NiFi vs Spark
+
+| | NiFi | Spark |
+| --- | --- | --- |
+| Desarrollo | Procesadores y SQL en QueryRecord, sin código | Código en PySpark |
+| Depurar | Data Provenance enseña cada paso | Hay que hacer `show()` |
+| Programar | CRON en el propio ListS3 | Necesita Airflow |
+| Volumen | Cada fichero se carga en memoria | Reparte el trabajo y aguanta mucho más |
 
 <!--
 ### Bloque 5 - Streaming con Kafka
@@ -356,6 +420,8 @@ Las 2–3 decisiones de diseño más importantes, con la alternativa descartada.
 | Obtener y añadir anyo desde el nodo raíz **centro** y su atributo **curso** en el XML | No incluirlo | Si no se incluye, los 5 años se mezclarían dentro del mismo fichero |
 | Índice `alumnos(nia, anyo)` no único | Índice único, como propone la práctica | Hay alumnos repetidos el mismo año por bajas y nuevas matrículas, así que no se puede crear |
 | Particionar `raw` y `trusted` por `anyo` | Particionar por `fecha` o no particionar | Las consultas de ITACA filtran por curso escolar, evita ficheros pequeños y permite a Spark leer solo los años necesarios |
+| NiFi solo lee `anyo=2025/` | Leer todos los años como el enunciado | Con los 5 ficheros de cursos el CSV del lookup se quedaba con el último año que llegaba |
+| NiFi lee las calificaciones del JSON de raw | La tabla Iceberg | Los procesadores Iceberg de NiFi solo van con catálogo REST, así que las correcciones de Iceberg no se ven |
 
 ### Incidencias resueltas
 
@@ -365,6 +431,7 @@ Las 2–3 decisiones de diseño más importantes, con la alternativa descartada.
 | `DuplicateKeyError` al crear el índice único de `alumnos` | Alumnos repetidos el mismo año | Índice no único |
 | La nota media salía `null` | `nota` se guardaba como texto | Pasar a `float` y dejar en `null` las notas en blanco, porque `float(" ")` falla |
 | `mc alias set` fallaba con `${MINIO_PASSWORD}` | Esa variable no existe dentro del contenedor de Silo | Usar las variables reales del contenedor: `"$MINIO_ROOT_USER"` y `"$MINIO_ROOT_PASSWORD"` |
+| PutFile de NiFi daba `Permission denied` | `/opt/nifi/lookup` es de root y NiFi corre como nifi | `docker exec -u root bigdata-nifi-p1 chown nifi:nifi /opt/nifi/lookup` |
 
 ## Resultado final
 
